@@ -636,6 +636,8 @@ function ControlePresenca(){
     [colaboradores,termo]
   );
   const pessoasVisiveis=gruposPorTurno.reduce((n,g)=>n+g.items.length,0);
+  // visão "Todos": lista única em ordem alfabética (A–Z), sem separar por turno
+  const listaTodos=useMemo(()=>gruposPorTurno.flatMap(g=>g.items).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR")),[gruposPorTurno]);
 
   if(!pronto) return h("div",{style:S.loadingScreen},
     h("div",{style:S.loadingDot}),
@@ -710,7 +712,7 @@ function ControlePresenca(){
         h("div",{style:S.turnoChip},
           h("span",{style:{...S.turnoChipDot,background:turnoInfo.cor}}),
           h(CalendarDays,{size:14,color:"#8A8478"}),
-          h("span",{style:S.turnoChipText},isVisaoTodos?`${gruposPorTurno.length} turnos · ${pessoasVisiveis} pessoas`:turnoInfo.horario)
+          h("span",{style:S.turnoChipText},isVisaoTodos?`${pessoasVisiveis} pessoas · A–Z`:turnoInfo.horario)
         ),
         h("div",{style:S.weekNav},
           h("button",{style:S.weekNavBtn,onClick:()=>setAnchorDate(d=>addDays(d,-7))},h(ChevronLeft,{size:16})),
@@ -753,17 +755,9 @@ function ControlePresenca(){
                 })
               )),
               isVisaoTodos?
-                gruposPorTurno.map(grupo=>h("tbody",{key:grupo.turno.id},
-                  h("tr",null,h("td",{colSpan:8,style:{...S.groupHeaderCell,borderLeftColor:grupo.turno.cor}},
-                    h("span",{style:{...S.groupHeaderDot,background:grupo.turno.cor}}),
-                    h("span",{style:S.groupHeaderText},grupo.turno.label),
-                    h("span",{style:S.groupHeaderHorario},grupo.turno.horario),
-                    h("span",{style:S.groupHeaderCount},`${grupo.items.length} pessoas`)
-                  )),
-                  ...grupo.items.map((c,i)=>rowColab(c,i,weekDays,presencas,openModalStatus,
-                    ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula]))
-                )):
-                h("tbody",null,...colaboradoresDoTurno.map((c,i)=>rowColab(c,i,weekDays,presencas,openModalStatus,
+                h("tbody",null,...listaTodos.map((c,i)=>rowColab(c,i,weekDays,presencas,openModalStatus,
+                  ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula],true)))
+                :                h("tbody",null,...colaboradoresDoTurno.map((c,i)=>rowColab(c,i,weekDays,presencas,openModalStatus,
                   ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula])))
             )
           )
@@ -974,13 +968,14 @@ function infoAniversario(nascIso, hoje) {
 }
 
 // ====== LINHA DA TABELA ======
-function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStatusInfo,aniv){
+function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStatusInfo,aniv,mostraTurno){
   return h("tr",{key:colab.id,style:index%2===1?{background:"#FBFAF7"}:undefined},
     h("td",{className:"td-name",style:aniv&&aniv.dias===0?{...S.tdName,background:"#FFE3EE"}:S.tdName},
       h("div",{className:"name-cell",style:S.nameCell},
         h("div",null,
           h("div",{style:S.nameText},colab.nome),
           h("div",{style:S.nameMeta},`${colab.matricula} · ${colab.funcao}`),
+          mostraTurno&&(()=>{ const t=TURNOS.find(x=>x.id===colab.turno); return t&&h("div",{style:{fontSize:10.5,fontWeight:800,color:t.cor,marginTop:1}},"● "+t.label); })(),
           aniv&&aniv.dias<=1&&h("div",{style:{display:"inline-block",marginTop:3,padding:"2px 7px",borderRadius:999,fontSize:10.5,fontWeight:900,
             background:aniv.dias===0?"#D81B60":"#FCE4EC",color:aniv.dias===0?"#FFF":"#AD1457",border:"1.5px solid #D81B60"}},
             aniv.dias===0?`🎂 Aniversário hoje! (${aniv.idade} anos)`:"🎂 Amanhã")
