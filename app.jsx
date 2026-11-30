@@ -51,6 +51,12 @@ function infoPonto(colab, hora) {
   if (diff < -720) diff += 1440; if (diff > 720) diff -= 1440;
    return { hora, prev, diff, estado: diff > TOLERANCIA_PONTO ? "atraso" : "ok" };
 }
+// data e hora atuais em Brasília (independe do fuso do aparelho)
+const _fmtBR = new Intl.DateTimeFormat("pt-BR", { timeZone:"America/Sao_Paulo", hour:"2-digit", minute:"2-digit", hour12:false, year:"numeric", month:"2-digit", day:"2-digit" });
+function agoraBrasilia() {
+  const p = {}; _fmtBR.formatToParts(new Date()).forEach(x => { p[x.type] = x.value; });
+  return { iso:`${p.year}-${p.month}-${p.day}`, hora:`${p.hour === "24" ? "00" : p.hour}:${p.minute}` };
+}
 const somaMin = (hhmm, n) => { const [a, b] = hhmm.split(":").map(Number); const t = (a * 60 + b + n + 1440) % 1440; return `${pad2(Math.floor(t / 60))}:${pad2(t % 60)}`; };
 const VISAO_TODOS = { id:"todos", label:"Todos", horario:"Todos os turnos", cor:"#2B2620" };
 
@@ -246,6 +252,7 @@ function ControlePresenca(){
   const [bancoHoras,   setBancoHoras]   = useState([]);
   const [almocos,      setAlmocos]      = useState({});
   const [pontos,       setPontos]       = useState(()=>LC.get("pontos",{}));
+  const pontosRef = useRef(LC.get("pontos",{}));
   const [almocoData,   setAlmocoData]   = useState(()=>isoDate(new Date()));
   const [tela,         setTela]         = useState("presenca");
   const [turnoAtivo,   setTurnoAtivo]   = useState("manha");
@@ -305,7 +312,7 @@ function ControlePresenca(){
     unsubs.push(fbListen("pontos", docs=>{
       const map={};
       docs.forEach(d=>{ if(d.data) Object.assign(map,d.data); });
-      setPontos(map); LC.set("pontos",map);
+      pontosRef.current=map; setPontos(map); LC.set("pontos",map);
     }));
 
     unsubs.push(fbListen("colaboradores", (docs,meta)=>{
@@ -361,6 +368,12 @@ function ControlePresenca(){
     },1500);
   },[showToast]);
 
+  const gravarPonto=useCallback(async(key,hora)=>{
+    const n={...pontosRef.current}; if(hora) n[key]=hora; else delete n[key];
+    pontosRef.current=n; setPontos(n); LC.set("pontos",n);
+    await fbPatchMapa("pontos",{[key]:hora||null});
+  },[]);
+
   const setStatus=useCallback((colabId,dateIso,next)=>{
     const key=`${colabId}:${dateIso}`;
     setPresencas(prev=>{
@@ -372,18 +385,25 @@ function ControlePresenca(){
       return nm;
     });
     setModalStatus(null);
-  },[flushPresencas]);
+    // ponto automático: ao marcar Presente HOJE, grava a hora de Brasília (se ainda não houver ponto);
+    // ao limpar ou marcar Falta, o ponto do dia é removido
+    const lab=(tiposStatus.find(t=>t.id===next)||{}).label||"";
+    const ehPres=Boolean(next)&&(next==="presente"||/presente/i.test(lab));
+    const ehFalta=!next||next==="vazio"||next==="falta"||/falta/i.test(lab);
+    const br=agoraBrasilia();
+    if(ehPres&&dateIso===br.iso&&!pontosRef.current[key]) gravarPonto(key,br.hora).catch(()=>{});
+    else if(ehFalta&&pontosRef.current[key]) gravarPonto(key,"").catch(()=>{});
+  },[flushPresencas,tiposStatus,gravarPonto]);
 
   // salva o ponto de entrada; se o dia ainda não tinha marcação, marca Presente
   const handleSavePonto=useCallback(async(colabId,dateIso,hora)=>{
     const key=`${colabId}:${dateIso}`;
-    setPontos(p=>{ const n={...p}; if(hora) n[key]=hora; else delete n[key]; LC.set("pontos",n); return n; });
-    try{ await fbPatchMapa("pontos",{[key]:hora||null}); showToast(hora?"Ponto registrado":"Ponto removido"); }
+    try{ await gravarPonto(key,hora); showToast(hora?"Ponto registrado":"Ponto removido"); }
     catch(e){ showToast("Erro ao salvar o ponto: "+e.message,true); return; }
     const jaMarcado=presencasRef.current[key];
     const pres=tiposStatus.find(t=>t.id==="presente"||/presente/i.test(t.label||""));
     if(hora&&!jaMarcado&&pres) setStatus(colabId,dateIso,pres.id); else setModalStatus(null);
-  },[tiposStatus,showToast]);
+  },[tiposStatus,showToast,gravarPonto,setStatus]);
 
   const openModalStatus=useCallback((colabId,dateIso,nome)=>{
     setModalStatus({colabId,dateIso,nome});
@@ -843,7 +863,7 @@ function PontoEntrada({ turno, ponto, onSave }) {
   const [hora, setHora] = useState(ponto || "");
   const prev = ENTRADA_TURNO[turno];
   const info = hora ? infoPonto({ turno }, hora) : null;
-  const agora = () => { const d = new Date(); setHora(`${pad2(d.getHours())}:${pad2(d.getMinutes())}`); };
+  const agora = () => setHora(agoraBrasilia().hora);
   return h("div", { style:{ border:"2px solid #BFB4A0", borderRadius:12, padding:"10px 12px", marginBottom:12, background:"#FFF" } },
     h("div", { style:{ fontSize:12, fontWeight:900, color:"#2B2620" } }, "⏱ Ponto de entrada"),
     h("div", { style:{ fontSize:11, color:"#8A8478", margin:"2px 0 8px" } }, prev ? `Previsto ${prev} · tolerância de ${TOLERANCIA_PONTO} min (até ${somaMin(prev, TOLERANCIA_PONTO)})` : "Este turno não tem horário de entrada definido"),
