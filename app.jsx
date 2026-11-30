@@ -40,7 +40,7 @@ const TURNOS = [
 
 // ====== PONTO DE ENTRADA (bolinha verde = no horário, vermelha = atraso) ======
 const TOLERANCIA_PONTO = 10;   // minutos
-const ENTRADA_TURNO = { manha:"07:00", intermediario:"10:00", tarde:"14:00", noite:"14:00", treinamento:"09:00" };   // noite = Madrugada
+const ENTRADA_TURNO = { manha:"07:00", intermediario:"10:00", tarde:"14:00", noite:"22:00", treinamento:"09:00" };   // noite = Madrugada
 const COR_PONTO = { ok:"#1E9E5A", atraso:"#D32F2F", neutro:"#8A8478" };
 function infoPonto(colab, hora) {
   if (!hora) return null;
