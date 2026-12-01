@@ -261,6 +261,7 @@ function ControlePresenca(){
   const [relatorioBH,   setRelatorioBH]   = useState(()=>LC.get("bhRel",[]));
   const [ferias,        setFerias]        = useState(()=>LC.get("ferias",[]));
   const [advs,          setAdvs]          = useState(()=>LC.get("faltasAdv",[]));
+  const [impRh,         setImpRh]         = useState(null);
   const [liberado,      setLiberado]      = useState(()=>{ try{ return sessionStorage.getItem("cp_liberado")==="1"; }catch(e){ return false; } });
   const liberar=()=>{ setLiberado(true); try{ sessionStorage.setItem("cp_liberado","1"); }catch(e){} };
   const bloquear=()=>{ setLiberado(false); try{ sessionStorage.removeItem("cp_liberado"); }catch(e){} setTela("presenca"); };
@@ -630,13 +631,32 @@ function ControlePresenca(){
         docs.push({id:mat,matricula:mat,nome:(c[iNome]||"").trim(),admissao:adm,cargo:iCargo>=0?(c[iCargo]||"").trim():"",nascimento:iNasc>=0?toISO(c[iNasc]):""});
       });
       if(docs.length===0) throw new Error("Nenhuma linha válida na planilha");
-      if(!window.confirm(`Importar ${docs.length} colaboradores? A lista atual de contratos será substituída pela planilha.`)) return;
-      setSalvando(true);
-      await fbSetAll("rh",docs);
-      showToast(`${docs.length} colaboradores importados`);
+      // filtro: quem ainda não está na Escala (compara matrícula e, se preciso, o nome completo)
+      const nm=t=>(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/\s+/g," ").trim();
+      const mt=t=>String(t||"").trim().replace(/^0+/,"");
+      const matsEscala=new Set(colaboradores.map(c=>mt(c.matricula)));
+      const nomesEscala=new Set(colaboradores.map(c=>nm(c.nome)));
+      const matsPlanilha=new Set(docs.map(d=>mt(d.matricula)));
+      const novos=docs.filter(d=>!matsEscala.has(mt(d.matricula))&&!nomesEscala.has(nm(d.nome)))
+        .map(d=>({matricula:d.matricula,nome:d.nome,cargo:d.cargo,funcao:funcaoDoCargo(d.cargo)}))
+        .sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
+      const ausentes=colaboradores.filter(c=>c.turno!=="afastados"&&!matsPlanilha.has(mt(c.matricula))).length;
+      setImpRh({docs,novos,ausentes});
+    }catch(e){ showToast("Erro ao importar: "+e.message,true); }
+  },[showToast,colaboradores]);
+
+  const confirmImportRh=useCallback(async sel=>{
+    const info=impRh; if(!info) return;
+    setImpRh(null); setSalvando(true);
+    try{
+      await fbSetAll("rh",info.docs);
+      const base=Date.now();
+      const novos=info.novos.filter(n=>sel.includes(n.matricula));
+      await Promise.all(novos.map((n,i)=>{ const id=`c${base}${i}`; return fbSet("colaboradores",id,{id,nome:n.nome,matricula:n.matricula,funcao:n.funcao,turno:"treinamento",diaFolga:null}); }));
+      showToast(novos.length?`${info.docs.length} contratos importados · ${novos.length} novo(s) na aba Treinamento`:`${info.docs.length} colaboradores importados`);
     }catch(e){ showToast("Erro ao importar: "+e.message,true); }
     finally{ setSalvando(false); }
-  },[showToast]);
+  },[impRh,showToast]);
 
   const handleSaveAlmoco=useCallback(async(colabId,data,saida,retorno)=>{
     const key=`${colabId}:${data}`;
@@ -828,6 +848,7 @@ function ControlePresenca(){
     tela==="almoco"&&h(TelaAlmoco,{colaboradores,presencas,almocos,almocoData,setAlmocoData,onSave:handleSaveAlmoco,tiposStatus,onSetHorario:handleSetHorarioAlmoco,onAplicarHorarios:handleAplicarHorarios}),
 
     tela!=="presenca"&&tela!=="almoco"&&!liberado&&h(TelaSenha,{onOk:liberar}),
+    impRh&&h(ImportRhModal,{info:impRh,onClose:()=>setImpRh(null),onConfirm:confirmImportRh}),
     showCadastro&&h(CadastroModal,{liberado,rh,initial:editingColab,onClose:()=>{setShowCadastro(false);setEditingColab(null);},onSave:handleSaveColab}),
     showTipos&&h(TiposModal,{tipos:tiposStatus,onClose:()=>setShowTipos(false),onSave:handleSaveTipo,onDelete:handleDeleteTipo}),
     showLanc&&h(LancamentoModal,{initial:editingLanc,colaboradores,onClose:()=>{setShowLanc(false);setEditingLanc(null);},onSave:handleSaveLanc}),
@@ -2543,6 +2564,42 @@ function HorarioAlmocoModal({ colab, onClose, onSave }) {
         colab.horarioAlmoco && h("button", { style:{ ...S.btnGhost, color:"#B71C1C", borderColor:"#E57373" }, onClick:() => onSave(colab.id, "") }, "Remover"),
         h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
         h("button", { style:S.btnPrimary, onClick:() => onSave(colab.id, hora) }, h(Check, { size:15, strokeWidth:2.5 }), "Salvar"))));
+}
+
+// ====== IMPORTAÇÃO DA PLANILHA DE COLABORADORES: novos nomes vão para a Escala (turno Treinamento) ======
+function funcaoDoCargo(cargo) {
+  const c = (cargo || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  if (/CHEFE|LIDER|ENCARREGAD|SUPERVIS/.test(c)) return "Líder";
+  if (/ESTOQ|REPOSIT|EXPEDI/.test(c)) return "Estoque";
+  if (/CAIXA/.test(c)) return "Caixa";
+  if (/\bPL\b|PLENO/.test(c)) return "Pleno";
+  return "Op. Loja";
+}
+
+function ImportRhModal({ info, onClose, onConfirm }) {
+  const [sel, setSel] = useState(() => info.novos.map(n => n.matricula));
+  const alterna = m => setSel(p => p.includes(m) ? p.filter(x => x !== m) : [...p, m]);
+  return h("div", { style:S.modalOverlay, onClick:onClose },
+    h("div", { style:{ ...S.modalCard, maxWidth:520 }, onClick:e => e.stopPropagation() },
+      h("div", { style:S.modalHeader }, h("h2", { style:S.modalTitle }, "Importar planilha"), h("button", { style:S.modalClose, onClick:onClose }, h(X, { size:18 }))),
+      h("p", { style:{ fontSize:12.5, color:"#2B2620", margin:"0 0 10px", lineHeight:1.4 } }, `${info.docs.length} colaboradores na planilha. A lista da aba Contratos será substituída por ela.`),
+      info.novos.length === 0
+        ? h("p", { style:{ fontSize:12.5, fontWeight:700, color:"#0F5A34", margin:"0 0 10px" } }, "✓ Todos já estão cadastrados na Escala.")
+        : h("div", { style:{ marginBottom:10 } },
+            h("div", { style:{ fontSize:13, fontWeight:900, color:"#7A5200" } }, `Novos para cadastrar na Escala (${info.novos.length})`),
+            h("p", { style:{ fontSize:11.5, color:"#6B6458", margin:"2px 0 6px", lineHeight:1.4 } }, "Entram no turno Treinamento, sem dia de folga fixo. Desmarque quem não deve ser cadastrado."),
+            h("div", { style:{ display:"flex", gap:6, marginBottom:6 } },
+              h("button", { style:{ ...BTN_IMPRIMIR, padding:"4px 10px" }, onClick:() => setSel(info.novos.map(n => n.matricula)) }, "Marcar todos"),
+              h("button", { style:{ ...BTN_IMPRIMIR, padding:"4px 10px" }, onClick:() => setSel([]) }, "Desmarcar")),
+            h("div", { style:{ maxHeight:"38vh", overflowY:"auto", border:"2px solid #BFB4A0", borderRadius:10 } },
+              info.novos.map(n => { const on = sel.includes(n.matricula);
+                return h("button", { key:n.matricula, onClick:() => alterna(n.matricula), style:{ width:"100%", display:"flex", alignItems:"center", gap:10, padding:"8px 10px", border:"none", borderBottom:"1.5px solid #E3DBCB", background:on ? "#FFFBEA" : "#FFF", textAlign:"left", cursor:"pointer", fontFamily:"inherit" } },
+                  h("span", { style:{ width:22, height:22, flexShrink:0, borderRadius:6, border:"2px solid "+(on ? "#2B2620" : "#BFB4A0"), background:on ? "#2B2620" : "#FFF", color:"#FFF", fontSize:14, fontWeight:900, display:"flex", alignItems:"center", justifyContent:"center" } }, on ? "✓" : ""),
+                  h("span", { style:{ minWidth:0 } }, h("div", { style:{ fontSize:13, fontWeight:800, color:"#2B2620" } }, n.nome), h("div", { style:{ fontSize:11, color:"#6B6458" } }, `${n.matricula} · ${n.cargo || "—"} → ${n.funcao}`))); }))),
+      info.ausentes > 0 && h("p", { style:{ fontSize:11.5, color:"#8A8478", margin:"0 0 8px" } }, `${info.ausentes} colaborador(es) da Escala não estão na planilha. Nada é alterado neles.`),
+      h("div", { style:S.modalActions },
+        h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
+        h("button", { style:S.btnPrimary, onClick:() => onConfirm(sel) }, h(Check, { size:15, strokeWidth:2.5 }), sel.length ? `Importar e cadastrar ${sel.length}` : "Importar"))));
 }
 
 // ====== SENHA (todas as abas, exceto a Escala) ======
