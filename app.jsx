@@ -262,6 +262,7 @@ function ControlePresenca(){
   const [ferias,        setFerias]        = useState(()=>LC.get("ferias",[]));
   const [advs,          setAdvs]          = useState(()=>LC.get("faltasAdv",[]));
   const [impRh,         setImpRh]         = useState(null);
+  const [escalaPdf,     setEscalaPdf]     = useState(()=>LC.get("escalaPdf",null));
   const [liberado,      setLiberado]      = useState(()=>{ try{ return sessionStorage.getItem("cp_liberado")==="1"; }catch(e){ return false; } });
   const liberar=()=>{ setLiberado(true); try{ sessionStorage.setItem("cp_liberado","1"); }catch(e){} };
   const bloquear=()=>{ setLiberado(false); try{ sessionStorage.removeItem("cp_liberado"); }catch(e){} setTela("presenca"); };
@@ -310,6 +311,7 @@ function ControlePresenca(){
     unsubs.push(fbListen("bhRelatorio", docs=>{ setRelatorioBH(docs); LC.set("bhRel",docs); }));
     unsubs.push(fbListen("ferias", docs=>{ setFerias(docs); LC.set("ferias",docs); }));
     unsubs.push(fbListen("faltasAdv", docs=>{ setAdvs(docs); LC.set("faltasAdv",docs); }));
+    unsubs.push(fbListen("escalaPdf", docs=>{ const d=docs.find(x=>x.id==="atual")||null; setEscalaPdf(d); LC.set("escalaPdf",d); }));
     unsubs.push(fbListen("pontos", docs=>{
       const map={};
       docs.forEach(d=>{ if(d.data) Object.assign(map,d.data); });
@@ -536,6 +538,13 @@ function ControlePresenca(){
     finally{ setSalvando(false); }
   },[showToast]);
 
+  const handleSalvarEscalaPdf=useCallback(async d=>{
+    setSalvando(true);
+    try{ await fbSet("escalaPdf","atual",d); showToast("Escala do PDF salva"); }
+    catch(e){ showToast("Erro ao salvar a escala: "+e.message,true); }
+    finally{ setSalvando(false); }
+  },[showToast]);
+
   const handleSaveRh=useCallback(async row=>{
     setSalvando(true);
     try{ await fbSet("rh",row.id,row); showToast("Contrato salvo"); }
@@ -757,6 +766,9 @@ function ControlePresenca(){
         h("button",{style:{...S.navTab,...(tela==="faltas"?S.navTabAtivo:{})},onClick:()=>setTela("faltas")},
           h(AlertTri,{size:14,color:tela==="faltas"?"#FF6D00":"#C9BC9A",strokeWidth:2.2}),h("span",null,"Faltas")
         ),
+        h("button",{style:{...S.navTab,...(tela==="escalapdf"?S.navTabAtivo:{})},onClick:()=>setTela("escalapdf")},
+          h(CalendarDays,{size:14,color:tela==="escalapdf"?"#FF6D00":"#C9BC9A",strokeWidth:2.2}),h("span",null,"Escala PDF")
+        ),
         liberado&&h("button",{onClick:bloquear,style:{...S.navTab,marginLeft:"auto",color:"#C9BC9A",flexShrink:0}},h("span",null,"🔒 Bloquear"))
       ),
       tela==="presenca"&&h("div",{style:S.tabsRow},
@@ -842,6 +854,7 @@ function ControlePresenca(){
       onDeletar:handleDeleteLanc,
       onDeletarVarios:handleDeleteLancs,
     }),
+    tela==="escalapdf"&&liberado&&h(TelaEscalaPdf,{dados:escalaPdf,colaboradores,onSalvar:handleSalvarEscalaPdf}),
     tela==="faltas"&&liberado&&h(TelaFaltas,{colaboradores,presencas,tiposStatus,advs,onSalvar:handleSaveAdv,onExcluir:handleDelAdv}),
     tela==="ferias"&&liberado&&h(TelaFerias,{rh,ferias,onSalvar:handleSaveFerias,onExcluir:handleDelFerias,onQuitar:handleQuitarFerias}),
     tela==="contratos"&&liberado&&h(TelaContratos,{rh,onImportar:handleImportRh,onSalvar:handleSaveRh,onExcluir:handleDelRh}),
@@ -2600,6 +2613,208 @@ function ImportRhModal({ info, onClose, onConfirm }) {
       h("div", { style:S.modalActions },
         h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
         h("button", { style:S.btnPrimary, onClick:() => onConfirm(sel) }, h(Check, { size:15, strokeWidth:2.5 }), sel.length ? `Importar e cadastrar ${sel.length}` : "Importar"))));
+}
+
+// ====== ESCALA PDF (relatório "Escala de Trabalho" do sistema: horário de cada dia e folgas) ======
+const EO_DIAS = ["dom","seg","ter","qua","qui","sex","sáb"];
+const eoDow = iso => { const [y, m, d] = iso.split("-").map(Number); return EO_DIAS[new Date(y, m - 1, d).getDay()]; };
+const eoFmt = iso => iso ? iso.split("-").reverse().join("/") : "";
+const eoCurta = iso => iso ? iso.split("-").reverse().slice(0, 2).join("/") : "";
+
+// Lê o texto do PDF "Escala de Trabalho" (MOAVI/Assaí): período, operadores e, para cada dia, entrada/saída, F (folga) ou C (contratação)
+function lerEscalaPdf(paginas) {
+  const toks = [];
+  paginas.forEach(p => p.forEach(s => String(s).split(/\s+/).forEach(t => { if (t) toks.push(t); })));
+  const texto = paginas.map(p => p.join(" ")).join(" ");
+  const mp = /Per[ií]odo:\s*(\d{2})\/(\d{2})\/(\d{4})\s*-\s*(\d{2})\/(\d{2})\/(\d{4})/.exec(texto);
+  if (!mp) throw new Error("Não encontrei o período da escala no PDF. Confira se é o relatório \"Escala de Trabalho\".");
+  const ini = new Date(+mp[3], +mp[2] - 1, +mp[1]), fim = new Date(+mp[6], +mp[5] - 1, +mp[4]);
+  const nDias = Math.round((fim - ini) / 86400000) + 1;
+  if (nDias < 1 || nDias > 62) throw new Error("Período da escala inválido no PDF.");
+  const datas = []; for (let k = 0; k < nDias; k++) { const d = new Date(ini.getFullYear(), ini.getMonth(), ini.getDate() + k); datas.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`); }
+  const ehMat = t => /^(\d+-\d+|#+\d+)$/.test(t), ehHora = t => /^\d{2}:\d{2}$/.test(t || "");
+  const linhas = [], avisos = []; let secao = "", i = 0;
+  while (i < toks.length) {
+    const t = toks[i];
+    if (t === "Canais") { let j = i, p = []; while (j < toks.length && p.length < 4 && /^[A-Za-zÀ-ú]+$/.test(toks[j]) && toks[j] !== "Nome") { p.push(toks[j]); j++; } secao = p.join(" "); i = j; continue; }
+    if (!ehMat(t)) { i++; continue; }
+    let j = i + 1; const nome = [];
+    if (toks[j] === "|") j++;
+    while (j < toks.length && toks[j] !== "Ass:" && nome.length < 12) { nome.push(toks[j]); j++; }
+    if (toks[j] !== "Ass:") { i++; continue; }
+    j++;
+    const dias = [];
+    while (j < toks.length && dias.length < nDias) {
+      const x = toks[j];
+      if (ehMat(x) || x === "Trabalhando:") break;
+      if (x === "F" || x === "C") { dias.push({ t:x }); j++; }
+      else if (ehHora(x) && ehHora(toks[j + 1])) { dias.push({ e:x, s:toks[j + 1] }); j += 2; }
+      else if (ehHora(x)) { dias.push({ e:x, s:"" }); j++; }
+      else j++;
+    }
+    const vaga = t.startsWith("#") || /^CONTRATA/i.test(nome.join(" "));
+    const matricula = vaga ? t : t.split("-")[1];
+    if (dias.length !== nDias) avisos.push(`${nome.join(" ")} (${matricula}): ${dias.length} de ${nDias} dias lidos`);
+    linhas.push({ matricula, nome:nome.join(" "), secao, vaga, dias });
+    i = j;
+  }
+  if (!linhas.length) throw new Error("Nenhum colaborador encontrado no PDF.");
+  return { inicio:datas[0], fim:datas[datas.length - 1], datas, linhas, avisos };
+}
+
+async function lerPdfTextos(file) {
+  const lib = window.pdfjsLib;
+  if (!lib) throw new Error("O leitor de PDF não carregou. Verifique a internet e recarregue o app.");
+  lib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const doc = await lib.getDocument({ data:new Uint8Array(await file.arrayBuffer()) }).promise;
+  const paginas = [];
+  for (let p = 1; p <= doc.numPages; p++) { const pg = await doc.getPage(p); const tc = await pg.getTextContent(); paginas.push(tc.items.map(i => i.str)); }
+  return paginas;
+}
+const eoParaArmazenar = (r, arquivo) => ({ id:"atual", inicio:r.inicio, fim:r.fim, datas:r.datas, arquivo, importadoEm:new Date().toISOString(),
+  linhas:r.linhas.map(l => ({ matricula:l.matricula, nome:l.nome, secao:l.secao, vaga:l.vaga, dias:l.dias.map(d => d.t ? d.t : `${d.e}|${d.s}`) })) });
+
+function TelaEscalaPdf({ dados, colaboradores, onSalvar }) {
+  const hojeIso = agoraBrasilia().iso;
+  const [visao, setVisao] = useState("grade");
+  const [q, setQ] = useState("");
+  const [diaSel, setDiaSel] = useState(null);
+  const [prev, setPrev] = useState(null);
+  const [lendo, setLendo] = useState(false);
+  const [erro, setErro] = useState("");
+  const fileRef = useRef(null);
+  const norm = t => (t || "").toString().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const mt = t => String(t || "").trim().replace(/^0+/, "");
+  const colabPorMat = useMemo(() => { const o = {}; colaboradores.forEach(c => { o[mt(c.matricula)] = c; }); return o; }, [colaboradores]);
+
+  const linhas = useMemo(() => !dados ? [] : dados.linhas.map(l => {
+    const c = colabPorMat[mt(l.matricula)];
+    const dias = l.dias.map(x => (x === "F" || x === "C") ? { t:x } : { e:x.split("|")[0], s:x.split("|")[1] });
+    return { ...l, dias, nomeFull: c ? c.nome : l.nome, naEscala: Boolean(c) || l.vaga, folgas: dias.filter(d => d.t === "F").length };
+  }), [dados, colabPorMat]);
+  const ops = useMemo(() => linhas.filter(l => !l.vaga).sort((a, b) => a.nomeFull.localeCompare(b.nomeFull, "pt-BR")), [linhas]);
+  const vagas = linhas.filter(l => l.vaga);
+  const t = norm(q.trim());
+  const opsVis = ops.filter(l => !t || norm(l.nomeFull).includes(t) || norm(l.matricula).includes(t));
+  const idxHoje = dados ? dados.datas.indexOf(hojeIso) : -1;
+  const dia = diaSel !== null ? diaSel : (idxHoje >= 0 ? idxHoje : 0);
+
+  const aoEscolher = async f => {
+    setErro(""); setLendo(true);
+    try { const r = lerEscalaPdf(await lerPdfTextos(f)); setPrev({ r, arquivo:f.name }); }
+    catch (e) { setErro(e.message || "Não foi possível ler o PDF."); }
+    finally { setLendo(false); }
+  };
+
+  const imprimir = () => {
+    const totDia = dados.datas.map((iso, d) => ({ iso, trab:ops.filter(l => l.dias[d] && l.dias[d].t !== "F").length, folg:ops.filter(l => l.dias[d] && l.dias[d].t === "F").length }));
+    const totF = ops.reduce((n, l) => n + l.folgas, 0);
+    imprimirResumo({ titulo:"Escala de trabalho e folgas", subtitulo:`Loja 286 · ${eoFmt(dados.inicio)} a ${eoFmt(dados.fim)}`,
+      cards:[{ valor:ops.length, rotulo:"operadores" }, { valor:totF, rotulo:"folgas no período" }, { valor:ops.length ? (totF / ops.length).toFixed(1).replace(".", ",") : 0, rotulo:"folgas por operador (média)" }, { valor:vagas.length, rotulo:"vagas em contratação" }],
+      secoes:[
+        { titulo:"Folgas por operador", colunas:["Colaborador","Folgas","Datas de folga"],
+          linhas:ops.map(l => [l.nomeFull, l.folgas, dados.datas.filter((_, d) => l.dias[d] && l.dias[d].t === "F").map(eoCurta).join(", ")]) },
+        { titulo:"Operadores por dia", colunas:["Data","Dia","Trabalhando","Folgando"], linhas:totDia.map(x => [eoFmt(x.iso), eoDow(x.iso), x.trab, x.folg]) },
+      ] });
+  };
+
+  const th = { padding:"6px 4px", fontSize:11, fontWeight:800, color:"#6B6458", textAlign:"center", background:"#F4F1EA", borderBottom:"2px solid #BFB4A0", borderLeft:"1.5px solid #E3DBCB", minWidth:46 };
+  const visBtn = (id, rot) => h("button", { key:id, onClick:()=>setVisao(id), style:{ padding:"6px 12px", fontSize:12, fontWeight:800, cursor:"pointer", border:"2px solid #2B2620", background:visao === id ? "#2B2620" : "#FFF", color:visao === id ? "#FAF8F4" : "#2B2620" } }, rot);
+  const card = (n, label, cor) => h("div", { key:label, style:{ flex:"1 1 120px", background:"#FFF", border:"2px solid #BFB4A0", borderLeft:`5px solid ${cor}`, borderRadius:10, padding:"8px 12px" } },
+    h("div", { style:{ fontSize:22, fontWeight:900, color:"#2B2620", lineHeight:1 } }, n), h("div", { style:{ fontSize:11, color:"#6B6458", marginTop:3 } }, label));
+  const celula = (d, ehHoje) => {
+    const base = { padding:"4px 2px", textAlign:"center", borderBottom:"2px solid #D9CFBC", borderLeft:"1.5px solid #E3DBCB", background:ehHoje ? "#FFF8DC" : "#FFF" };
+    if (!d) return h("td", { style:base }, "—");
+    if (d.t === "F") return h("td", { style:base }, h("span", { style:{ display:"inline-block", minWidth:30, padding:"6px 0", borderRadius:7, background:"#1E88E5", color:"#FFF", fontSize:11.5, fontWeight:900 } }, "F"));
+    if (d.t === "C") return h("td", { style:base }, h("span", { style:{ display:"inline-block", minWidth:30, padding:"6px 0", borderRadius:7, background:"#B0B0B0", color:"#FFF", fontSize:11.5, fontWeight:900 } }, "C"));
+    return h("td", { style:base }, h("div", { style:{ fontSize:12, fontWeight:800, color:"#2B2620", lineHeight:1.1 } }, d.e), h("div", { style:{ fontSize:9.5, color:"#8A8478", lineHeight:1.2 } }, d.s));
+  };
+
+  let corpo;
+  if (!dados) {
+    corpo = h("div", { style:S.emptyState }, h(FileText, { size:28, color:"#BDC3C7" }), h("p", { style:S.emptyTitle }, "Nenhuma escala carregada"),
+      h("p", { style:{ fontSize:12, color:"#8A8478", textAlign:"center", maxWidth:320 } }, "Toque em “Carregar PDF” e escolha o relatório “Escala de Trabalho” (o PDF que sai do sistema de escala). O app lê o horário de cada dia e as folgas de cada operador."));
+  } else if (visao === "grade") {
+    corpo = h("div", { style:{ overflowX:"auto", border:"2px solid #BFB4A0", borderRadius:12, background:"#FFF" } },
+      h("table", { style:{ borderCollapse:"separate", borderSpacing:0 } },
+        h("thead", null, h("tr", null,
+          h("th", { style:{ ...th, textAlign:"left", minWidth:150, position:"sticky", left:0, zIndex:2, borderLeft:"none", padding:"8px 10px" } }, "Colaborador"),
+          dados.datas.map((iso, d) => h("th", { key:iso, style:{ ...th, background:d === idxHoje ? "#FFF3C4" : th.background, borderBottom:"3px solid "+(d === idxHoje ? "#2B2620" : "#BFB4A0") } },
+            h("div", { style:{ fontSize:13, color:"#2B2620" } }, iso.split("-")[2]), h("div", { style:{ fontSize:9.5, fontWeight:700, color:(eoDow(iso) === "dom" ? "#D32F2F" : "#8A8478") } }, eoDow(iso)))))),
+        h("tbody", null,
+          opsVis.length === 0 ? h("tr", null, h("td", { colSpan:dados.datas.length + 1, style:{ padding:20, textAlign:"center", color:"#8A8478", fontSize:13 } }, "Nenhum colaborador encontrado"))
+          : opsVis.map(l => h("tr", { key:l.matricula },
+              h("td", { style:{ padding:"6px 10px", borderBottom:"2px solid #D9CFBC", position:"sticky", left:0, zIndex:1, background:"#FFF", boxShadow:"2px 0 4px rgba(0,0,0,0.05)", minWidth:150 } },
+                h("div", { style:{ fontSize:12.5, fontWeight:800, color:"#2B2620", lineHeight:1.15 } }, l.nomeFull),
+                h("div", { style:{ fontSize:10.5, color:"#8A8478" } }, `${l.matricula} · ${l.folgas} folga${l.folgas === 1 ? "" : "s"}`, !l.naEscala && h("span", { style:{ color:"#D32F2F", fontWeight:800 } }, " · não está na Escala"))),
+              l.dias.map((d, k) => h(React.Fragment, { key:k }, celula(d, k === idxHoje))))),
+          !t && vagas.map(l => h("tr", { key:l.matricula },
+              h("td", { style:{ padding:"6px 10px", borderBottom:"2px solid #D9CFBC", position:"sticky", left:0, zIndex:1, background:"#F4F1EA", minWidth:150 } },
+                h("div", { style:{ fontSize:12, fontWeight:800, color:"#8A8478" } }, "Vaga em contratação"), h("div", { style:{ fontSize:10.5, color:"#8A8478" } }, l.matricula)),
+              l.dias.map((d, k) => h(React.Fragment, { key:k }, celula(d, k === idxHoje))))))));
+  } else if (visao === "dia") {
+    const tr = opsVis.filter(l => l.dias[dia] && l.dias[dia].t !== "F"), fo = opsVis.filter(l => l.dias[dia] && l.dias[dia].t === "F");
+    const grupos = {}; tr.forEach(l => { const k = l.dias[dia].e; (grupos[k] = grupos[k] || []).push(l); });
+    corpo = h("div", null,
+      h("div", { style:{ display:"flex", gap:6, overflowX:"auto", paddingBottom:6, marginBottom:8 } },
+        dados.datas.map((iso, d) => h("button", { key:iso, onClick:()=>setDiaSel(d), style:{ flexShrink:0, padding:"6px 10px", borderRadius:10, cursor:"pointer", textAlign:"center", fontFamily:"inherit",
+            border:"2px solid "+(d === dia ? "#2B2620" : d === idxHoje ? "#F5A300" : "#BFB4A0"), background:d === dia ? "#2B2620" : "#FFF", color:d === dia ? "#FAF8F4" : "#2B2620" } },
+          h("div", { style:{ fontSize:14, fontWeight:900, lineHeight:1 } }, iso.split("-")[2]), h("div", { style:{ fontSize:9.5, fontWeight:700, opacity:.8 } }, eoDow(iso))))),
+      h("div", { style:{ fontSize:13, fontWeight:900, margin:"4px 0 8px" } }, `${eoDow(dados.datas[dia])} ${eoFmt(dados.datas[dia])} · ${tr.length} trabalhando · ${fo.length} de folga`),
+      Object.keys(grupos).sort().map(k => h("div", { key:k, style:{ background:"#FFF", border:"2px solid #BFB4A0", borderRadius:12, padding:"8px 12px", marginBottom:8 } },
+        h("div", { style:{ fontSize:12.5, fontWeight:900, marginBottom:4 } }, `Entrada ${k} · ${grupos[k][0].dias[dia].s ? "saída " + grupos[k][0].dias[dia].s + " · " : ""}${grupos[k].length} operador${grupos[k].length > 1 ? "es" : ""}`),
+        h("div", { style:{ fontSize:12.5, color:"#2B2620", lineHeight:1.5 } }, grupos[k].map(l => l.nomeFull).join(" · ")))),
+      h("div", { style:{ background:"#E3F0FB", border:"2px solid #90CAF9", borderRadius:12, padding:"8px 12px" } },
+        h("div", { style:{ fontSize:12.5, fontWeight:900, color:"#0D47A1", marginBottom:4 } }, `Folga (${fo.length})`),
+        h("div", { style:{ fontSize:12.5, color:"#2B2620", lineHeight:1.5 } }, fo.length ? fo.map(l => l.nomeFull).join(" · ") : "Ninguém")));
+  } else {
+    corpo = h("div", { style:{ display:"flex", flexDirection:"column", gap:8 } },
+      opsVis.map(l => h("div", { key:l.matricula, style:{ background:"#FFF", border:"2px solid #BFB4A0", borderRadius:12, padding:"10px 12px" } },
+        h("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"baseline", gap:8 } },
+          h("div", { style:{ fontSize:14, fontWeight:800, lineHeight:1.2 } }, l.nomeFull), h("div", { style:{ fontSize:12, fontWeight:900, color:"#1E88E5", whiteSpace:"nowrap" } }, `${l.folgas} folga${l.folgas === 1 ? "" : "s"}`)),
+        h("div", { style:{ display:"flex", flexWrap:"wrap", gap:5, marginTop:6 } },
+          dados.datas.map((iso, d) => (l.dias[d] && l.dias[d].t === "F") ? h("span", { key:iso, style:{ padding:"3px 8px", borderRadius:8, background:"#E3F0FB", border:"1.5px solid #90CAF9", color:"#0D47A1", fontSize:11.5, fontWeight:800 } }, `${eoCurta(iso)} ${eoDow(iso)}`) : null)))));
+  }
+
+  return h("div", { style:{ padding:"12px 16px", paddingBottom:60 } },
+    h("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8, flexWrap:"wrap", marginBottom:10 } },
+      h("div", null,
+        h("div", { style:{ fontSize:15, fontWeight:800, color:"#2B2620" } }, "Escala de trabalho (PDF)"),
+        h("div", { style:{ fontSize:11, color:"#8A8478" } }, dados ? `Período ${eoFmt(dados.inicio)} a ${eoFmt(dados.fim)} · ${ops.length} operadores · carregada em ${new Date(dados.importadoEm).toLocaleDateString("pt-BR")}${dados.arquivo ? " (" + dados.arquivo + ")" : ""}` : "Carregue o PDF da escala para ver horários e folgas de cada operador.")),
+      h("div", { style:{ display:"flex", gap:6, flexWrap:"wrap" } },
+        dados && h("button", { style:BTN_IMPRIMIR, onClick:imprimir }, "🖨 Imprimir resumo"),
+        h("input", { ref:fileRef, type:"file", accept:"application/pdf,.pdf", style:{ display:"none" }, onChange:e => { const f = e.target.files && e.target.files[0]; if (f) aoEscolher(f); e.target.value = ""; } }),
+        h("button", { style:S.addBtn, disabled:lendo, onClick:()=>fileRef.current && fileRef.current.click() }, h(FileText, { size:15, strokeWidth:2.2 }), h("span", null, lendo ? "Lendo PDF…" : "Carregar PDF")))),
+    erro && h("p", { style:{ ...S.errorText, marginBottom:10 } }, erro),
+    dados && h("div", { style:{ display:"flex", gap:8, flexWrap:"wrap", marginBottom:10 } },
+      card(ops.length, "operadores", "#2E86DE"), card(ops.reduce((n, l) => n + l.folgas, 0), "folgas no período", "#1E88E5"),
+      idxHoje >= 0 ? card(ops.filter(l => l.dias[idxHoje] && l.dias[idxHoje].t !== "F").length, "trabalhando hoje", "#2E9E5B") : card(vagas.length, "vagas em contratação", "#8A8478")),
+    dados && h("div", { style:{ display:"flex", gap:8, flexWrap:"wrap", alignItems:"center", marginBottom:10 } },
+      h("div", { style:{ display:"inline-flex", borderRadius:9, overflow:"hidden" } }, visBtn("grade", "Grade"), visBtn("dia", "Por dia"), visBtn("folgas", "Folgas por operador")),
+      h("div", { style:{ display:"flex", alignItems:"center", gap:6, flex:"1 1 160px", maxWidth:260, background:"#FFF", border:"2px solid #BFB4A0", borderRadius:999, padding:"4px 10px" } },
+        h(Search, { size:14, color:"#8A8478", strokeWidth:2.4 }),
+        h("input", { type:"search", value:q, placeholder:"Pesquisar", onChange:e => setQ(e.target.value), style:{ flex:1, minWidth:0, border:"none", outline:"none", background:"transparent", fontSize:13, fontFamily:"inherit", color:"#2B2620" } }))),
+    corpo,
+    prev && h(ConfirmaEscalaPdfModal, { prev, colabPorMat, mt, onClose:()=>setPrev(null), onConfirm: async () => { await onSalvar(eoParaArmazenar(prev.r, prev.arquivo)); setPrev(null); } }));
+}
+
+function ConfirmaEscalaPdfModal({ prev, colabPorMat, mt, onClose, onConfirm }) {
+  const { r } = prev;
+  const ops = r.linhas.filter(l => !l.vaga);
+  const fora = ops.filter(l => !colabPorMat[mt(l.matricula)]);
+  const totF = ops.reduce((n, l) => n + l.dias.filter(d => d.t === "F").length, 0);
+  return h("div", { style:S.modalOverlay, onClick:onClose },
+    h("div", { style:S.modalCard, onClick:e => e.stopPropagation() },
+      h("div", { style:S.modalHeader }, h("h2", { style:S.modalTitle }, "Escala lida do PDF"), h("button", { style:S.modalClose, onClick:onClose }, h(X, { size:18 }))),
+      h("p", { style:{ fontSize:13, fontWeight:800, margin:"0 0 6px" } }, `Período ${eoFmt(r.inicio)} a ${eoFmt(r.fim)} (${r.datas.length} dias)`),
+      h("p", { style:{ fontSize:12.5, color:"#2B2620", margin:"0 0 6px", lineHeight:1.5 } }, `${ops.length} operadores lidos · ${totF} folgas · ${r.linhas.length - ops.length} vagas em contratação.`),
+      r.avisos.length > 0 && h("p", { style:{ fontSize:12, color:"#B71C1C", fontWeight:700, margin:"0 0 6px" } }, `⚠ ${r.avisos.length} linha(s) com dias faltando: ${r.avisos.slice(0, 3).join("; ")}${r.avisos.length > 3 ? "…" : ""}`),
+      fora.length > 0 ? h("div", { style:{ margin:"0 0 8px" } },
+          h("div", { style:{ fontSize:12.5, fontWeight:900, color:"#7A5200" } }, `${fora.length} não estão cadastrados na Escala (pela matrícula)`),
+          h("div", { style:{ fontSize:11.5, color:"#6B6458", lineHeight:1.45, maxHeight:"20vh", overflowY:"auto" } }, fora.map(l => `${l.nome} (${l.matricula})`).join(" · ")))
+        : h("p", { style:{ fontSize:12.5, fontWeight:700, color:"#0F5A34", margin:"0 0 8px" } }, "✓ Todos os operadores já estão cadastrados na Escala."),
+      h("p", { style:{ fontSize:11.5, color:"#8A8478", margin:"0 0 6px" } }, "Ao salvar, esta escala substitui a anterior em todos os aparelhos."),
+      h("div", { style:S.modalActions }, h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"), h("button", { style:S.btnPrimary, onClick:onConfirm }, h(Check, { size:15, strokeWidth:2.5 }), "Salvar escala"))));
 }
 
 // ====== SENHA (todas as abas, exceto a Escala) ======
