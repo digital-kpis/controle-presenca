@@ -1090,6 +1090,22 @@ function infoAniversario(nascIso, hoje) {
   return { dias: Math.round((prox - hoje) / 86400000), dia: d, mes: m, idade: prox.getFullYear() - y };
 }
 
+// ====== ALERTA: intervalo entre folgas acima do limite ======
+const LIMITE_INTERVALO_FOLGA = 5;                              // dias trabalhados entre duas folgas
+const REGEX_FOLGA = /folga|descanso|dsr/i;                      // status que são folga
+const REGEX_DESCANSO = /folga|descanso|dsr|f[eé]rias|atestado|afastad|suspens/i;   // dias sem trabalho (quebram a contagem)
+// Para uma célula de FOLGA: devolve { trab, anterior } se, desde o último dia sem trabalho, passaram mais de 5 dias trabalhados
+function alertaIntervaloFolga(colabId, dateIso, presencas, getStatusInfo) {
+  const st = presencas[`${colabId}:${dateIso}`]; if (!st) return null;
+  if (!REGEX_FOLGA.test((getStatusInfo(st) || {}).label || "")) return null;
+  const [y, m, d] = dateIso.split("-").map(Number);
+  for (let k = 1; k <= 40; k++) {
+    const iso = isoDate(new Date(y, m - 1, d - k)), s2 = presencas[`${colabId}:${iso}`];
+    if (s2 && REGEX_DESCANSO.test((getStatusInfo(s2) || {}).label || "")) { const trab = k - 1; return trab > LIMITE_INTERVALO_FOLGA ? { trab, anterior:iso } : null; }
+  }
+  return null;
+}
+
 // ====== LINHA DA TABELA ======
 function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStatusInfo,aniv,mostraTurno,pontos){
   return h("tr",{key:colab.id,style:index%2===1?{background:"#FBFAF7"}:undefined},
@@ -1114,11 +1130,12 @@ function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStat
       const status=presencas[key]||"vazio",s=getStatusInfo(status);
       const isToday=dateIso===isoDate(new Date()),marcado=status!=="vazio";
       const ponto=infoPonto(colab,pontos&&pontos[key]);
+      const alerta=alertaIntervaloFolga(colab.id,dateIso,presencas,getStatusInfo);
       return h("td",{key,className:"td-cell",style:S.tdCell},
         h("button",{
           className:"cell-btn",
           onClick:()=>onCycle(colab.id,dateIso,colab.nome),
-          title: marcado?s.label:"Clique para marcar",
+          title: marcado?(alerta?`${s.label} · ATENÇÃO: ${alerta.trab} dias trabalhados desde a folga/descanso anterior (${alerta.anterior.split("-").reverse().slice(0,2).join("/")})`:s.label):"Clique para marcar",
           style:{
             ...S.cellBtn,
             background: isToday&&!marcado?"#FFF8DC":marcado?s.color:"#FFFFFF",
@@ -1131,6 +1148,8 @@ function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStat
           }
         },
           marcado ? s.short : h("span",{style:{fontSize:18,opacity:.45,fontWeight:700}},"+"),
+          alerta&&h("span",{title:`${alerta.trab} dias trabalhados desde a folga anterior (${alerta.anterior.split("-").reverse().slice(0,2).join("/")}), acima de ${LIMITE_INTERVALO_FOLGA}`,
+            style:{position:"absolute",top:-7,left:-7,width:17,height:17,borderRadius:"50%",background:"#F59E0B",color:"#1A1208",border:"2px solid #FFF",boxShadow:"0 0 0 1px rgba(0,0,0,0.3)",boxSizing:"border-box",fontSize:10,fontWeight:900,lineHeight:"13px",textAlign:"center",pointerEvents:"none"}},"⚠"),
           ponto&&h("span",{title:ponto.prev?`Entrada ${ponto.hora} (prevista ${ponto.prev}${ponto.diff>0?`, +${ponto.diff} min`:""})`:`Entrada ${ponto.hora}`,
             style:{position:"absolute",top:-5,right:-5,width:13,height:13,borderRadius:"50%",background:COR_PONTO[ponto.estado],border:"2px solid #FFF",boxShadow:"0 0 0 1px rgba(0,0,0,0.25)",boxSizing:"border-box",pointerEvents:"none"}})
         )
