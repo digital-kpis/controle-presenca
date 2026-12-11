@@ -554,7 +554,7 @@ function ControlePresenca(){
       presencasRef.current=np; setPresencas({...np});
       await fbPatchMapa("presencas",mudar);
       LC.set("presencas",np);
-      showToast(`${Object.keys(mudar).length} marcações de folga aplicadas na Escala`);
+      showToast(`${Object.keys(mudar).length} marcações atualizadas na Escala`);
     }catch(e){ presencasRef.current=antes; setPresencas({...antes}); showToast("Erro ao aplicar: "+e.message,true); }
     finally{ setSalvando(false); }
   },[showToast]);
@@ -1092,8 +1092,9 @@ function infoAniversario(nascIso, hoje) {
 
 // ====== ALERTA: intervalo entre folgas acima do limite ======
 const LIMITE_INTERVALO_FOLGA = 5;                              // dias trabalhados entre duas folgas
-const REGEX_FOLGA = /folga|descanso|dsr/i;                      // status que são folga
-const REGEX_DESCANSO = /folga|descanso|dsr|f[eé]rias|atestado|afastad|suspens/i;   // dias sem trabalho (quebram a contagem)
+// só Folga (DSR)/Descanso e Férias quebram a contagem; Folga Feriado, Atestado, Afastada e Suspensão são ignorados
+const REGEX_FOLGA = { test: l => /folga|descanso|dsr/i.test(l) && !/feriado/i.test(l) };          // célula que recebe o ⚠
+const REGEX_DESCANSO = { test: l => /folga|descanso|dsr|f[eé]rias/i.test(l) && !/feriado/i.test(l) };   // dias que quebram a contagem
 // Para uma célula de FOLGA: devolve { trab, anterior } se, desde o último dia sem trabalho, passaram mais de 5 dias trabalhados
 function alertaIntervaloFolga(colabId, dateIso, presencas, getStatusInfo) {
   const st = presencas[`${colabId}:${dateIso}`]; if (!st) return null;
@@ -2719,6 +2720,7 @@ function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar,
   const [diaSel, setDiaSel] = useState(null);
   const [prev, setPrev] = useState(null);
   const [aplicar, setAplicar] = useState(false);
+  const [removerFixas, setRemoverFixas] = useState(false);
   const [lendo, setLendo] = useState(false);
   const [erro, setErro] = useState("");
   const fileRef = useRef(null);
@@ -2837,6 +2839,7 @@ function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar,
         h("div", { style:{ fontSize:11, color:"#8A8478" } }, dados ? `Período ${eoFmt(dados.inicio)} a ${eoFmt(dados.fim)} · ${ops.length} operadores · carregada em ${new Date(dados.importadoEm).toLocaleDateString("pt-BR")}${dados.arquivo ? " (" + dados.arquivo + ")" : ""}` : "Carregue o PDF da escala para ver horários e folgas de cada operador.")),
       h("div", { style:{ display:"flex", gap:6, flexWrap:"wrap" } },
         dados && h("button", { style:{ ...BTN_IMPRIMIR, background:"#2B2620", color:"#FAF8F4" }, onClick:()=>setAplicar(true) }, "✅ Aplicar folgas na Escala"),
+        dados && h("button", { style:{ ...BTN_IMPRIMIR, borderColor:"#B71C1C", color:"#B71C1C" }, onClick:()=>setRemoverFixas(true) }, "🗑 Remover folgas fixas"),
         dados && h("button", { style:BTN_IMPRIMIR, onClick:imprimir }, "🖨 Imprimir resumo"),
         h("input", { ref:fileRef, type:"file", accept:"application/pdf,.pdf", style:{ display:"none" }, onChange:e => { const f = e.target.files && e.target.files[0]; if (f) aoEscolher(f); e.target.value = ""; } }),
         h("button", { style:S.addBtn, disabled:lendo, onClick:()=>fileRef.current && fileRef.current.click() }, h(FileText, { size:15, strokeWidth:2.2 }), h("span", null, lendo ? "Lendo PDF…" : "Carregar PDF")))),
@@ -2851,6 +2854,7 @@ function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar,
         h("input", { type:"search", value:q, placeholder:"Pesquisar", onChange:e => setQ(e.target.value), style:{ flex:1, minWidth:0, border:"none", outline:"none", background:"transparent", fontSize:13, fontFamily:"inherit", color:"#2B2620" } }))),
     corpo,
     prev && h(ConfirmaEscalaPdfModal, { prev, colabPorMat, mt, onClose:()=>setPrev(null), onConfirm: async () => { await onSalvar(eoParaArmazenar(prev.r, prev.arquivo)); setPrev(null); } }),
+    removerFixas && h(RemoverFolgasFixasModal, { dados, colaboradores, presencas, tiposStatus, onClose:()=>setRemoverFixas(false), onConfirm: async mudar => { await onAplicar(mudar); setRemoverFixas(false); } }),
     aplicar && h(AplicarFolgasModal, { dados, ops, feriados, colabPorMat, mt, presencas, tiposStatus, onClose:()=>setAplicar(false), onConfirm: async mudar => { await onAplicar(mudar); setAplicar(false); } }));
 }
 
@@ -2916,6 +2920,34 @@ function AplicarFolgasModal({ dados, ops, feriados, colabPorMat, mt, presencas, 
       h("div", { style:S.modalActions },
         h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
         h("button", { disabled:total === 0, style:{ ...S.btnPrimary, opacity:total ? 1 : 0.5 }, onClick:() => onConfirm(calc.mudar) }, h(Check, { size:15, strokeWidth:2.5 }), total ? `Aplicar ${total} alterações` : "Nada a aplicar"))));
+}
+
+function RemoverFolgasFixasModal({ dados, colaboradores, presencas, tiposStatus, onClose, onConfirm }) {
+  const idFolga = (tiposStatus.find(x => x.id === "folga") || tiposStatus.find(x => /folga/i.test(x.label || "") && !/feriado/i.test(x.label || "")) || { id:"folga" }).id;
+  const labFolga = (tiposStatus.find(x => x.id === idFolga) || {}).label || "Folga";
+  const [desde, setDesde] = useState(dados.inicio);
+  const calc = useMemo(() => {
+    const ids = new Set(colaboradores.map(c => c.id)), mudar = {}, ops = new Set();
+    Object.keys(presencas).forEach(k => {
+      if (presencas[k] !== idFolga) return;
+      const i = k.lastIndexOf(":"), cid = k.slice(0, i), iso = k.slice(i + 1);
+      if (!ids.has(cid) || iso < desde) return;
+      mudar[k] = null; ops.add(cid);
+    });
+    return { mudar, n:Object.keys(mudar).length, ops:ops.size };
+  }, [presencas, colaboradores, desde, idFolga]);
+  return h("div", { style:S.modalOverlay, onClick:onClose },
+    h("div", { style:S.modalCard, onClick:e => e.stopPropagation() },
+      h("div", { style:S.modalHeader }, h("h2", { style:S.modalTitle }, "Remover folgas fixas"), h("button", { style:S.modalClose, onClick:onClose }, h(X, { size:18 }))),
+      h("p", { style:{ fontSize:12.5, color:"#2B2620", lineHeight:1.5, margin:"0 0 10px" } }, `Apaga as marcações “${labFolga}” já cadastradas (as folgas fixas semanais) a partir da data abaixo, de todos os operadores.`),
+      h("div", { style:S.formGroup }, h("label", { style:S.label }, "A partir de"), h("input", { type:"date", style:S.input, value:desde, onChange:e => setDesde(e.target.value) })),
+      h("div", { style:{ background:"#FAF8F4", border:"2px solid #BFB4A0", borderRadius:10, padding:"8px 12px", fontSize:12.5, lineHeight:1.6, margin:"4px 0 8px" } },
+        h("div", { style:{ fontWeight:800 } }, `🗑 ${calc.n} marcações de ${calc.ops} operadores serão removidas`),
+        h("div", { style:{ fontSize:11.5, color:"#6B6458" } }, "Não mexe em Folga Feriado, Presente, Falta, Atestado, Férias nem nas demais marcações.")),
+      h("p", { style:{ fontSize:11.5, color:"#7A5200", margin:"0 0 8px", lineHeight:1.4 } }, "Se você já aplicou as folgas do PDF, elas também serão apagadas (têm o mesmo status). Depois, use “Aplicar folgas na Escala” para lançar de novo."),
+      h("div", { style:S.modalActions },
+        h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
+        h("button", { disabled:calc.n === 0, style:{ ...S.btnDanger, opacity:calc.n ? 1 : 0.5 }, onClick:() => { if (window.confirm(`Remover ${calc.n} folgas a partir de ${eoFmt(desde)}?`)) onConfirm(calc.mudar); } }, calc.n ? `Remover ${calc.n} folgas` : "Nada a remover"))));
 }
 
 // ====== SENHA (todas as abas, exceto a Escala) ======
