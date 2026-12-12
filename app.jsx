@@ -42,9 +42,9 @@ const TURNOS = [
 const TOLERANCIA_PONTO = 10;   // minutos
 const ENTRADA_TURNO = { manha:"07:00", intermediario:"10:00", tarde:"14:00", noite:"22:00", treinamento:"09:00" };   // noite = Madrugada
 const COR_PONTO = { ok:"#1E9E5A", atraso:"#D32F2F", neutro:"#8A8478" };
-function infoPonto(colab, hora) {
+function infoPonto(colab, hora, prevOverride) {
   if (!hora) return null;
-  const prev = ENTRADA_TURNO[colab.turno];
+  const prev = prevOverride || ENTRADA_TURNO[colab.turno];
   if (!prev) return { hora, prev:null, diff:0, estado:"neutro" };
   const m = t => { const [a, b] = t.split(":").map(Number); return a * 60 + b; };
   let diff = m(hora) - m(prev);
@@ -263,6 +263,7 @@ function ControlePresenca(){
   const [advs,          setAdvs]          = useState(()=>LC.get("faltasAdv",[]));
   const [impRh,         setImpRh]         = useState(null);
   const [escalaPdf,     setEscalaPdf]     = useState(()=>LC.get("escalaPdf",null));
+  const escalaMap = useMemo(()=>eoMapaPorColab(escalaPdf,colaboradores),[escalaPdf,colaboradores]);
   const [liberado,      setLiberado]      = useState(()=>{ try{ return sessionStorage.getItem("cp_liberado")==="1"; }catch(e){ return false; } });
   const liberar=()=>{ setLiberado(true); try{ sessionStorage.setItem("cp_liberado","1"); }catch(e){} };
   const bloquear=()=>{ setLiberado(false); try{ sessionStorage.removeItem("cp_liberado"); }catch(e){} setTela("presenca"); };
@@ -805,7 +806,7 @@ function ControlePresenca(){
     ),
 
     tela==="presenca"&&h("div",null,
-      h(ResumoDia,{colaboradores,presencas,tiposStatus,dataRef:isoDate(new Date()),busca,setBusca,rh,pontos}),
+      h(ResumoDia,{colaboradores,presencas,tiposStatus,dataRef:isoDate(new Date()),busca,setBusca,rh,pontos,escalaMap}),
       h("div",{style:S.subbar},
         h("div",{style:S.turnoChip},
           h("span",{style:{...S.turnoChipDot,background:turnoInfo.cor}}),
@@ -854,9 +855,9 @@ function ControlePresenca(){
               )),
               isVisaoTodos?
                 h("tbody",null,...listaTodos.map((c,i)=>rowColab(c,i,weekDays,presencas,openModalStatus,
-                  ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula],true,pontos)))
+                  ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula],true,pontos,escalaMap)))
                 :                h("tbody",null,...colaboradoresDoTurno.map((c,i)=>rowColab(c,i,weekDays,presencas,openModalStatus,
-                  ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula],false,pontos)))
+                  ()=>{setEditingColab(c);setShowCadastro(true);},()=>setConfirmDelColab(c),getStatusInfo,anivMap[c.matricula],false,pontos,escalaMap)))
             )
           )
       )
@@ -897,6 +898,7 @@ function ControlePresenca(){
       tiposStatus,
       turno:(colaboradores.find(c=>c.id===modalStatus.colabId)||{}).turno,
       ponto:pontos[`${modalStatus.colabId}:${modalStatus.dateIso}`]||"",
+      previsto:(escalaMap[`${modalStatus.colabId}:${modalStatus.dateIso}`]||{}).e,
       onSavePonto:hora=>handleSavePonto(modalStatus.colabId,modalStatus.dateIso,hora),
       onSelect:setStatus,
       onClose:()=>setModalStatus(null),
@@ -907,14 +909,14 @@ function ControlePresenca(){
 }
 
 // ====== MODAL DE SELEÇÃO DE STATUS ======
-function PontoEntrada({ turno, ponto, onSave }) {
+function PontoEntrada({ turno, ponto, previsto, onSave }) {
   const [hora, setHora] = useState(ponto || "");
-  const prev = ENTRADA_TURNO[turno];
-  const info = hora ? infoPonto({ turno }, hora) : null;
+  const prev = previsto || ENTRADA_TURNO[turno];
+  const info = hora ? infoPonto({ turno }, hora, previsto) : null;
   const agora = () => setHora(agoraBrasilia().hora);
   return h("div", { style:{ border:"2px solid #BFB4A0", borderRadius:12, padding:"10px 12px", marginBottom:12, background:"#FFF" } },
     h("div", { style:{ fontSize:12, fontWeight:900, color:"#2B2620" } }, "⏱ Ponto de entrada"),
-    h("div", { style:{ fontSize:11, color:"#8A8478", margin:"2px 0 8px" } }, prev ? `Previsto ${prev} · tolerância de ${TOLERANCIA_PONTO} min (até ${somaMin(prev, TOLERANCIA_PONTO)})` : "Este turno não tem horário de entrada definido"),
+    h("div", { style:{ fontSize:11, color:"#8A8478", margin:"2px 0 8px" } }, prev ? `Previsto ${prev}${previsto ? " (escala do PDF)" : ""} · tolerância de ${TOLERANCIA_PONTO} min (até ${somaMin(prev, TOLERANCIA_PONTO)})` : "Este turno não tem horário de entrada definido"),
     h("div", { style:{ display:"flex", gap:8, alignItems:"center", flexWrap:"wrap" } },
       h("input", { type:"time", value:hora, onChange:e => setHora(e.target.value), style:{ ...S.input, width:"auto", flex:"1 1 110px", padding:"8px 10px", fontWeight:800 } }),
       h("button", { onClick:agora, style:{ padding:"9px 12px", borderRadius:9, border:"2px solid #2B2620", background:"#FFF", fontWeight:800, fontSize:12.5, cursor:"pointer" } }, "Agora")),
@@ -925,7 +927,7 @@ function PontoEntrada({ turno, ponto, onSave }) {
       ponto && h("button", { onClick:() => onSave(""), style:{ padding:"10px 12px", borderRadius:10, border:"2px solid #E57373", background:"#FFF", color:"#B71C1C", fontWeight:800, fontSize:13, cursor:"pointer" } }, "Limpar")));
 }
 
-function ModalStatus({ colabId, dateIso, nome, statusAtual, tiposStatus, turno, ponto, onSavePonto, onSelect, onClose }) {
+function ModalStatus({ colabId, dateIso, nome, statusAtual, tiposStatus, turno, ponto, previsto, onSavePonto, onSelect, onClose }) {
   const dataFmt = dateIso.split("-").reverse().join("/");
   const WEEKDAY = ["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"];
   const dia = WEEKDAY[new Date(dateIso+"T12:00:00").getDay()];
@@ -958,7 +960,7 @@ function ModalStatus({ colabId, dateIso, nome, statusAtual, tiposStatus, turno, 
       ),
 
       // Opções de status
-      h(PontoEntrada,{key:colabId+dateIso,turno,ponto,onSave:onSavePonto}),
+      h(PontoEntrada,{key:colabId+dateIso,turno,ponto,previsto,onSave:onSavePonto}),
 
       h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}},
 
@@ -1107,8 +1109,24 @@ function alertaIntervaloFolga(colabId, dateIso, presencas, getStatusInfo) {
   return null;
 }
 
+// Horários do PDF por colaborador/dia (ligação pela matrícula): { "idColab:data": { e, s } | { f:true, fer } }
+function eoMapaPorColab(dados, colaboradores) {
+  const out = {}; if (!dados) return out;
+  const mt = t => String(t || "").trim().replace(/^0+/, "");
+  const porMat = {}; colaboradores.forEach(c => { porMat[mt(c.matricula)] = c; });
+  const ops = dados.linhas.filter(l => !l.vaga);
+  const fer = dados.feriados || dados.datas.filter((iso, d) => ops.filter(l => l.dias[d] === "F").length >= ops.length * 0.95);
+  ops.forEach(l => {
+    const c = porMat[mt(l.matricula)]; if (!c) return;
+    l.dias.forEach((x, k) => { const iso = dados.datas[k], key = `${c.id}:${iso}`;
+      if (x === "F") out[key] = { f:true, fer:fer.includes(iso) };
+      else if (x !== "C") { const [e, s] = x.split("|"); out[key] = { e, s }; } });
+  });
+  return out;
+}
+
 // ====== LINHA DA TABELA ======
-function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStatusInfo,aniv,mostraTurno,pontos){
+function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStatusInfo,aniv,mostraTurno,pontos,escalaMap){
   return h("tr",{key:colab.id,style:index%2===1?{background:"#FBFAF7"}:undefined},
     h("td",{className:"td-name",style:aniv&&aniv.dias===0?{...S.tdName,background:"#FFE3EE"}:S.tdName},
       h("div",{className:"name-cell",style:S.nameCell},
@@ -1130,13 +1148,15 @@ function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStat
       const dateIso=isoDate(d),key=`${colab.id}:${dateIso}`;
       const status=presencas[key]||"vazio",s=getStatusInfo(status);
       const isToday=dateIso===isoDate(new Date()),marcado=status!=="vazio";
-      const ponto=infoPonto(colab,pontos&&pontos[key]);
+      const prevEsc=escalaMap&&escalaMap[key];
+      const horaTxt=prevEsc&&prevEsc.e?` · Escala ${prevEsc.e}–${prevEsc.s}`:(prevEsc&&prevEsc.f?" · Folga na escala":"");
+      const ponto=infoPonto(colab,pontos&&pontos[key],prevEsc&&prevEsc.e);
       const alerta=alertaIntervaloFolga(colab.id,dateIso,presencas,getStatusInfo);
       return h("td",{key,className:"td-cell",style:S.tdCell},
         h("button",{
           className:"cell-btn",
           onClick:()=>onCycle(colab.id,dateIso,colab.nome),
-          title: marcado?(alerta?`${s.label} · ATENÇÃO: ${alerta.trab} dias trabalhados desde a folga/descanso anterior (${alerta.anterior.split("-").reverse().slice(0,2).join("/")})`:s.label):"Clique para marcar",
+          title:(marcado?(alerta?`${s.label} · ATENÇÃO: ${alerta.trab} dias trabalhados desde a folga/descanso anterior (${alerta.anterior.split("-").reverse().slice(0,2).join("/")})`:s.label):"Clique para marcar")+horaTxt,
           style:{
             ...S.cellBtn,
             background: isToday&&!marcado?"#FFF8DC":marcado?s.color:"#FFFFFF",
@@ -1148,7 +1168,12 @@ function rowColab(colab,index,weekDays,presencas,onCycle,onEdit,onDelete,getStat
             position:"relative",
           }
         },
-          marcado ? s.short : h("span",{style:{fontSize:18,opacity:.45,fontWeight:700}},"+"),
+          h("span",{style:{display:"flex",flexDirection:"column",alignItems:"center",lineHeight:1}},
+            marcado ? s.short
+              : prevEsc&&prevEsc.e ? h("span",{style:{fontSize:10.5,fontWeight:800,color:"#6B6458"}},prevEsc.e)
+              : prevEsc&&prevEsc.f ? h("span",{title:"Folga na escala do PDF",style:{fontSize:13,fontWeight:900,color:prevEsc.fer?"#B58AC7":"#90CAF9"}},"F")
+              : h("span",{style:{fontSize:18,opacity:.45,fontWeight:700}},"+"),
+            marcado&&prevEsc&&prevEsc.e&&h("span",{style:{fontSize:8.5,fontWeight:700,opacity:.92,marginTop:2,letterSpacing:"-0.2px"}},prevEsc.e)),
           alerta&&h("span",{title:`${alerta.trab} dias trabalhados desde a folga anterior (${alerta.anterior.split("-").reverse().slice(0,2).join("/")}), acima de ${LIMITE_INTERVALO_FOLGA}`,
             style:{position:"absolute",top:-7,left:-7,width:17,height:17,borderRadius:"50%",background:"#F59E0B",color:"#1A1208",border:"2px solid #FFF",boxShadow:"0 0 0 1px rgba(0,0,0,0.3)",boxSizing:"border-box",fontSize:10,fontWeight:900,lineHeight:"13px",textAlign:"center",pointerEvents:"none"}},"⚠"),
           ponto&&h("span",{title:ponto.prev?`Entrada ${ponto.hora} (prevista ${ponto.prev}${ponto.diff>0?`, +${ponto.diff} min`:""})`:`Entrada ${ponto.hora}`,
@@ -1630,7 +1655,7 @@ function TipoForm({initial,onClose,onSave}){
 }
 
 // ====== RESUMO DO DIA ======
-function ResumoDia({ colaboradores, presencas, tiposStatus, dataRef, busca, setBusca, rh, pontos }) {
+function ResumoDia({ colaboradores, presencas, tiposStatus, dataRef, busca, setBusca, rh, pontos, escalaMap }) {
   const hoje = isoDate(new Date());
 
   // Conta por status para HOJE
@@ -1681,9 +1706,9 @@ function ResumoDia({ colaboradores, presencas, tiposStatus, dataRef, busca, setB
 
   // ponto de entrada de hoje
   const pontosHoje = useMemo(() => {
-    const l = colaboradores.filter(c => c.turno !== "afastados").map(c => ({ c, p:infoPonto(c, (pontos || {})[`${c.id}:${hoje}`]) })).filter(x => x.p);
+    const l = colaboradores.filter(c => c.turno !== "afastados").map(c => ({ c, p:infoPonto(c, (pontos || {})[`${c.id}:${hoje}`], ((escalaMap || {})[`${c.id}:${hoje}`] || {}).e) })).filter(x => x.p);
     return { ok:l.filter(x => x.p.estado !== "atraso").length, atrasos:l.filter(x => x.p.estado === "atraso").sort((a, b) => b.p.diff - a.p.diff), total:l.length };
-  }, [colaboradores, pontos, hoje]);
+  }, [colaboradores, pontos, hoje, escalaMap]);
 
   const imprimirDia = () => {
     const st = c => presencas[`${c.id}:${hoje}`] || "vazio";
