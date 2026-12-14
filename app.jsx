@@ -101,7 +101,7 @@ const WEEKDAY_LABELS = ["DOM","SEG","TER","QUA","QUI","SEX","SAB"];
 // ====== HELPERS DATA ======
 function pad2(n){ return String(n).padStart(2,"0"); }
 function isoDate(d){ return `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`; }
-function startOfWeek(date){ const d=new Date(date); d.setDate(d.getDate()-d.getDay()); d.setHours(0,0,0,0); return d; }
+function startOfWeek(date){ const d=new Date(date); d.setDate(d.getDate()-((d.getDay()+6)%7)); d.setHours(0,0,0,0); return d; }   // semana de segunda a domingo
 function addDays(date,n){ const d=new Date(date); d.setDate(d.getDate()+n); return d; }
 function getWeekDays(anchor){ const s=startOfWeek(anchor); return Array.from({length:7},(_,i)=>addDays(s,i)); }
 function formatRangeLabel(days){
