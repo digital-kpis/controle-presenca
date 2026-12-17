@@ -29,9 +29,9 @@ const Save         = p => h(Icon,p, h("path",{d:"M19 21H5a2 2 0 0 1-2-2V5a2 2 0 
 
 // ====== CONSTANTES ======
 const TURNOS = [
-  { id:"manha",         label:"Manhã",        horario:"07:00 – 15:20", cor:"#F5A300" },
+  { id:"manha",         label:"Manhã",        horario:"Entrada até 12:00", janela:"06:00 – 21:24", cor:"#F5A300" },
   { id:"intermediario", label:"Intermediário", horario:"10:00 – 18:20", cor:"#2E86DE" },
-  { id:"tarde",         label:"Tarde",         horario:"14:00 – 22:20", cor:"#E67E22" },
+  { id:"tarde",         label:"Tarde",         horario:"Entrada a partir de 12:01", janela:"12:01 – 22:20", cor:"#E67E22" },
   { id:"noite",         label:"Madrugada",     horario:"22:00 – 05:20", cor:"#34495E" },
   { id:"treinamento",   label:"Treinamento",   horario:"Conforme agenda", cor:"#8E44AD" },
   { id:"plenos",        label:"Plenos",        horario:"Conforme escala", cor:"#00A19B" },
@@ -264,6 +264,7 @@ function ControlePresenca(){
   const [impRh,         setImpRh]         = useState(null);
   const [escalaPdf,     setEscalaPdf]     = useState(()=>LC.get("escalaPdf",null));
   const escalaMap = useMemo(()=>eoMapaPorColab(escalaPdf,colaboradores),[escalaPdf,colaboradores]);
+  const entradaHab = useMemo(()=>eoEntradaHabitual(escalaPdf),[escalaPdf]);
   const [liberado,      setLiberado]      = useState(()=>{ try{ return sessionStorage.getItem("cp_liberado")==="1"; }catch(e){ return false; } });
   const liberar=()=>{ setLiberado(true); try{ sessionStorage.setItem("cp_liberado","1"); }catch(e){} };
   const bloquear=()=>{ setLiberado(false); try{ sessionStorage.removeItem("cp_liberado"); }catch(e){} setTela("presenca"); };
@@ -539,6 +540,13 @@ function ControlePresenca(){
     finally{ setSalvando(false); }
   },[showToast]);
 
+  const handleCorrigirTurnos=useCallback(async mud=>{
+    setSalvando(true);
+    try{ await Promise.all(mud.map(m=>fbSet("colaboradores",m.id,{turno:m.turno}))); showToast(`${mud.length} operadores com o turno corrigido`); }
+    catch(e){ showToast("Erro: "+e.message,true); }
+    finally{ setSalvando(false); }
+  },[showToast]);
+
   const handleSalvarEscalaPdf=useCallback(async d=>{
     setSalvando(true);
     try{ await fbSet("escalaPdf","atual",d); showToast("Escala do PDF salva"); }
@@ -724,8 +732,11 @@ function ControlePresenca(){
   const buscando=termo.length>0;
   const isVisaoTodos=turnoAtivo==="todos"||buscando;
   const colaboradoresDoTurno=useMemo(()=>
-    colaboradores.filter(c=>c.turno===turnoAtivo).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR")),
-    [colaboradores,turnoAtivo]
+    colaboradores.filter(c=>c.turno===turnoAtivo).sort((a,b)=>{
+      const ent=c=>entradaHab[String(c.matricula||"").replace(/^0+/,"")]||ENTRADA_TURNO[c.turno]||"99:99";   // ordem por horário de entrada
+      return ent(a).localeCompare(ent(b))||a.nome.localeCompare(b.nome,"pt-BR");
+    }),
+    [colaboradores,turnoAtivo,entradaHab]
   );
   const gruposPorTurno=useMemo(()=>
     TURNOS.map(t=>({turno:t,items:colaboradores.filter(c=>c.turno===t.id&&(!termo||norm(c.nome).includes(termo)||norm(c.matricula).includes(termo))).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"))})).filter(g=>g.items.length>0),
@@ -869,7 +880,7 @@ function ControlePresenca(){
       onDeletar:handleDeleteLanc,
       onDeletarVarios:handleDeleteLancs,
     }),
-    tela==="escalapdf"&&liberado&&h(TelaEscalaPdf,{dados:escalaPdf,colaboradores,presencas,tiposStatus,onSalvar:handleSalvarEscalaPdf,onAplicar:handleAplicarFolgas}),
+    tela==="escalapdf"&&liberado&&h(TelaEscalaPdf,{dados:escalaPdf,colaboradores,presencas,tiposStatus,onSalvar:handleSalvarEscalaPdf,onAplicar:handleAplicarFolgas,onCorrigirTurnos:handleCorrigirTurnos}),
     tela==="faltas"&&liberado&&h(TelaFaltas,{colaboradores,presencas,tiposStatus,advs,onSalvar:handleSaveAdv,onExcluir:handleDelAdv}),
     tela==="ferias"&&liberado&&h(TelaFerias,{rh,ferias,onSalvar:handleSaveFerias,onExcluir:handleDelFerias,onQuitar:handleQuitarFerias}),
     tela==="contratos"&&liberado&&h(TelaContratos,{rh,onImportar:handleImportRh,onSalvar:handleSaveRh,onExcluir:handleDelRh}),
@@ -1691,7 +1702,7 @@ function ResumoDia({ colaboradores, presencas, tiposStatus, dataRef, busca, setB
     return TURNOS.filter(t => t.id !== "afastados").map(t => {
       const lista = colaboradores.filter(c => c.turno === t.id);
       const pres  = lista.filter(c => presencas[`${c.id}:${hoje}`] === "presente").length;
-      return { ...t, total: lista.length, pres, agora: emAndamento(t.horario) };
+      return { ...t, total: lista.length, pres, agora: emAndamento(t.janela || t.horario) };
     }).filter(t => t.total > 0);
   }, [colaboradores, presencas, hoje]);
   const totalPresentes = porHorario.reduce((n, t) => n + t.pres, 0);
@@ -2679,6 +2690,19 @@ const EO_DIAS = ["dom","seg","ter","qua","qui","sex","sáb"];
 const eoDow = iso => { const [y, m, d] = iso.split("-").map(Number); return EO_DIAS[new Date(y, m - 1, d).getDay()]; };
 const eoFmt = iso => iso ? iso.split("-").reverse().join("/") : "";
 const eoCurta = iso => iso ? iso.split("-").reverse().slice(0, 2).join("/") : "";
+// entrada habitual de cada operador no PDF = horário que mais se repete (empate: o mais cedo). Chave: matrícula sem zeros
+function eoEntradaHabitual(dados) {
+  const o = {}; if (!dados) return o;
+  dados.linhas.forEach(l => {
+    if (l.vaga) return;
+    const c = {}; l.dias.forEach(x => { if (x !== "F" && x !== "C") { const e = x.split("|")[0]; c[e] = (c[e] || 0) + 1; } });
+    const ks = Object.keys(c).sort((a, b) => c[b] - c[a] || a.localeCompare(b));
+    if (ks.length) o[String(l.matricula).replace(/^0+/, "")] = ks[0];
+  });
+  return o;
+}
+const turnoPorEntrada = hhmm => hhmm <= "12:00" ? "manha" : "tarde";   // Manhã: entrada até 12:00 · Tarde: a partir de 12:01
+
 // feriado = dia em que (quase) todos os operadores estão de folga (no PDF são as células roxas)
 function eoDetectaFeriados(datas, linhas) {
   const ops = linhas.filter(l => !l.vaga); if (!ops.length) return [];
@@ -2738,7 +2762,7 @@ async function lerPdfTextos(file) {
 const eoParaArmazenar = (r, arquivo) => ({ id:"atual", inicio:r.inicio, fim:r.fim, datas:r.datas, feriados:eoDetectaFeriados(r.datas, r.linhas), arquivo, importadoEm:new Date().toISOString(),
   linhas:r.linhas.map(l => ({ matricula:l.matricula, nome:l.nome, secao:l.secao, vaga:l.vaga, dias:l.dias.map(d => d.t ? d.t : `${d.e}|${d.s}`) })) });
 
-function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar, onAplicar }) {
+function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar, onAplicar, onCorrigirTurnos }) {
   const hojeIso = agoraBrasilia().iso;
   const [visao, setVisao] = useState("grade");
   const [q, setQ] = useState("");
@@ -2746,6 +2770,7 @@ function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar,
   const [prev, setPrev] = useState(null);
   const [aplicar, setAplicar] = useState(false);
   const [removerFixas, setRemoverFixas] = useState(false);
+  const [corrigir, setCorrigir] = useState(false);
   const [lendo, setLendo] = useState(false);
   const [erro, setErro] = useState("");
   const fileRef = useRef(null);
@@ -2864,6 +2889,7 @@ function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar,
         h("div", { style:{ fontSize:11, color:"#8A8478" } }, dados ? `Período ${eoFmt(dados.inicio)} a ${eoFmt(dados.fim)} · ${ops.length} operadores · carregada em ${new Date(dados.importadoEm).toLocaleDateString("pt-BR")}${dados.arquivo ? " (" + dados.arquivo + ")" : ""}` : "Carregue o PDF da escala para ver horários e folgas de cada operador.")),
       h("div", { style:{ display:"flex", gap:6, flexWrap:"wrap" } },
         dados && h("button", { style:{ ...BTN_IMPRIMIR, background:"#2B2620", color:"#FAF8F4" }, onClick:()=>setAplicar(true) }, "✅ Aplicar folgas na Escala"),
+        dados && h("button", { style:BTN_IMPRIMIR, onClick:()=>setCorrigir(true) }, "🔁 Corrigir turnos pela entrada"),
         dados && h("button", { style:{ ...BTN_IMPRIMIR, borderColor:"#B71C1C", color:"#B71C1C" }, onClick:()=>setRemoverFixas(true) }, "🗑 Remover folgas fixas"),
         dados && h("button", { style:BTN_IMPRIMIR, onClick:imprimir }, "🖨 Imprimir resumo"),
         h("input", { ref:fileRef, type:"file", accept:"application/pdf,.pdf", style:{ display:"none" }, onChange:e => { const f = e.target.files && e.target.files[0]; if (f) aoEscolher(f); e.target.value = ""; } }),
@@ -2879,6 +2905,7 @@ function TelaEscalaPdf({ dados, colaboradores, presencas, tiposStatus, onSalvar,
         h("input", { type:"search", value:q, placeholder:"Pesquisar", onChange:e => setQ(e.target.value), style:{ flex:1, minWidth:0, border:"none", outline:"none", background:"transparent", fontSize:13, fontFamily:"inherit", color:"#2B2620" } }))),
     corpo,
     prev && h(ConfirmaEscalaPdfModal, { prev, colabPorMat, mt, onClose:()=>setPrev(null), onConfirm: async () => { await onSalvar(eoParaArmazenar(prev.r, prev.arquivo)); setPrev(null); } }),
+    corrigir && h(CorrigirTurnosModal, { dados, colaboradores, onClose:()=>setCorrigir(false), onConfirm: async mud => { await onCorrigirTurnos(mud); setCorrigir(false); } }),
     removerFixas && h(RemoverFolgasFixasModal, { dados, colaboradores, presencas, tiposStatus, onClose:()=>setRemoverFixas(false), onConfirm: async mudar => { await onAplicar(mudar); setRemoverFixas(false); } }),
     aplicar && h(AplicarFolgasModal, { dados, ops, feriados, colabPorMat, mt, presencas, tiposStatus, onClose:()=>setAplicar(false), onConfirm: async mudar => { await onAplicar(mudar); setAplicar(false); } }));
 }
@@ -2973,6 +3000,41 @@ function RemoverFolgasFixasModal({ dados, colaboradores, presencas, tiposStatus,
       h("div", { style:S.modalActions },
         h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
         h("button", { disabled:calc.n === 0, style:{ ...S.btnDanger, opacity:calc.n ? 1 : 0.5 }, onClick:() => { if (window.confirm(`Remover ${calc.n} folgas a partir de ${eoFmt(desde)}?`)) onConfirm(calc.mudar); } }, calc.n ? `Remover ${calc.n} folgas` : "Nada a remover"))));
+}
+
+function CorrigirTurnosModal({ dados, colaboradores, onClose, onConfirm }) {
+  const hab = useMemo(() => eoEntradaHabitual(dados), [dados]);
+  const lab = id => (TURNOS.find(t => t.id === id) || {}).label || id;
+  const lista = useMemo(() => colaboradores.filter(c => ["manha", "intermediario", "tarde"].includes(c.turno)).map(c => {
+    const e = hab[String(c.matricula || "").replace(/^0+/, "")]; return { c, e, alvo:e ? turnoPorEntrada(e) : null };
+  }), [colaboradores, hab]);
+  const mudar = useMemo(() => lista.filter(x => x.alvo && x.alvo !== x.c.turno).sort((a, b) => a.c.nome.localeCompare(b.c.nome, "pt-BR")), [lista]);
+  const semPdf = lista.filter(x => !x.alvo).length;
+  const [desm, setDesm] = useState([]);
+  const sel = mudar.filter(x => !desm.includes(x.c.id));
+  const final = id => { const m = sel.find(x => x.c.id === id); return m ? m.alvo : lista.find(x => x.c.id === id).c.turno; };
+  const nManha = lista.filter(x => final(x.c.id) === "manha").length, nTarde = lista.filter(x => final(x.c.id) === "tarde").length, nInt = lista.filter(x => final(x.c.id) === "intermediario").length;
+  const grupos = {}; mudar.forEach(x => { const k = `${lab(x.c.turno)} → ${lab(x.alvo)}`; (grupos[k] = grupos[k] || []).push(x); });
+  const alterna = id => setDesm(p => p.includes(id) ? p.filter(x => x !== id) : [...p, id]);
+  return h("div", { style:S.modalOverlay, onClick:onClose },
+    h("div", { style:{ ...S.modalCard, maxWidth:520 }, onClick:e => e.stopPropagation() },
+      h("div", { style:S.modalHeader }, h("h2", { style:S.modalTitle }, "Corrigir turnos pela entrada"), h("button", { style:S.modalClose, onClick:onClose }, h(X, { size:18 }))),
+      h("p", { style:{ fontSize:12.5, color:"#2B2620", lineHeight:1.5, margin:"0 0 8px" } }, "Manhã: entrada habitual até 12:00 (inclui o antigo Intermediário). Tarde: a partir de 12:01. A entrada habitual é o horário que mais se repete no PDF. Só muda quem está em Manhã, Intermediário ou Tarde."),
+      h("div", { style:{ background:"#FAF8F4", border:"2px solid #BFB4A0", borderRadius:10, padding:"8px 12px", fontSize:12.5, lineHeight:1.6, marginBottom:8 } },
+        h("div", { style:{ fontWeight:800 } }, `Depois da correção: Manhã ${nManha} · Tarde ${nTarde}${nInt ? " · Intermediário " + nInt : ""}`),
+        semPdf > 0 && h("div", { style:{ fontSize:11.5, color:"#7A5200" } }, `${semPdf} operador(es) dessas abas não estão no PDF e ficam como estão.`)),
+      mudar.length === 0 ? h("p", { style:{ fontSize:12.5, fontWeight:700, color:"#0F5A34" } }, "✓ Todos já estão no turno certo.")
+      : h("div", { style:{ maxHeight:"40vh", overflowY:"auto", border:"2px solid #BFB4A0", borderRadius:10 } },
+          Object.keys(grupos).map(k => h("div", { key:k },
+            h("div", { style:{ padding:"6px 10px", background:"#F4F1EA", fontSize:12, fontWeight:900, borderBottom:"1.5px solid #E3DBCB" } }, `${k} (${grupos[k].length})`),
+            grupos[k].map(x => { const on = !desm.includes(x.c.id);
+              return h("button", { key:x.c.id, onClick:() => alterna(x.c.id), style:{ width:"100%", display:"flex", alignItems:"center", gap:10, padding:"7px 10px", border:"none", borderBottom:"1.5px solid #E3DBCB", background:on ? "#FFFBEA" : "#FFF", textAlign:"left", cursor:"pointer", fontFamily:"inherit" } },
+                h("span", { style:{ width:20, height:20, flexShrink:0, borderRadius:6, border:"2px solid "+(on ? "#2B2620" : "#BFB4A0"), background:on ? "#2B2620" : "#FFF", color:"#FFF", fontSize:13, fontWeight:900, display:"flex", alignItems:"center", justifyContent:"center" } }, on ? "✓" : ""),
+                h("span", { style:{ flex:1, minWidth:0, fontSize:12.5, fontWeight:700, color:"#2B2620" } }, x.c.nome),
+                h("span", { style:{ fontSize:11.5, fontWeight:800, color:"#6B6458", whiteSpace:"nowrap" } }, `entrada ${x.e}`)); })))),
+      h("div", { style:S.modalActions },
+        h("button", { style:S.btnGhost, onClick:onClose }, "Cancelar"),
+        h("button", { disabled:sel.length === 0, style:{ ...S.btnPrimary, opacity:sel.length ? 1 : 0.5 }, onClick:() => onConfirm(sel.map(x => ({ id:x.c.id, turno:x.alvo }))) }, h(Check, { size:15, strokeWidth:2.5 }), sel.length ? `Aplicar ${sel.length} mudanças` : "Nada a aplicar"))));
 }
 
 // ====== SENHA (todas as abas, exceto a Escala) ======
