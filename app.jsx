@@ -852,7 +852,7 @@ function ControlePresenca(){
               h(Plus,{size:16}),h("span",null,"Cadastrar")
             )
           ):
-          h("div",{style:S.scrollArea},
+          h("div",{className:"scroll-area",style:S.scrollArea},
             h("table",{className:"escala-table",style:S.table},
               h("thead",null,h("tr",null,
                 h("th",{className:"th-name",style:S.thName},"Colaborador"),
@@ -3490,9 +3490,9 @@ const S={
   legendManageBtn:{display:"flex",alignItems:"center",gap:4,background:"#F4F1EA",border:"2px solid #BFB4A0",borderRadius:999,padding:"4px 9px",fontSize:11,fontWeight:600,color:"#5C5648"},
   tableWrap:{padding:"4px 16px 0"},
   scrollArea:{overflowX:"auto",borderRadius:12,border:"2px solid #CFC5B1",background:"#FFF"},
-  table:{borderCollapse:"collapse",width:"100%",minWidth:580},
-  thName:{textAlign:"left",fontSize:10,fontWeight:700,color:"#5C5648",textTransform:"uppercase",letterSpacing:"0.05em",padding:"9px 12px",position:"sticky",left:0,background:"#F0EBE0",borderBottom:"2px solid #D8CDB8",minWidth:180,zIndex:2},
-  thDay:{textAlign:"center",padding:"8px 4px",borderBottom:"3px solid #D8CDB8",borderLeft:"1.5px solid #E3DBCB",color:"#3D3028",fontWeight:700,minWidth:52},
+  table:{borderCollapse:"separate",borderSpacing:0,width:"100%",minWidth:580},
+  thName:{textAlign:"left",fontSize:10,fontWeight:700,color:"#5C5648",textTransform:"uppercase",letterSpacing:"0.05em",padding:"9px 12px",position:"sticky",left:0,top:0,background:"#F0EBE0",borderBottom:"2px solid #D8CDB8",minWidth:180,zIndex:4,boxShadow:"0 3px 6px -3px rgba(0,0,0,0.3)"},
+  thDay:{position:"sticky",top:0,zIndex:3,background:"#F4F1EA",boxShadow:"0 3px 6px -3px rgba(0,0,0,0.3)",textAlign:"center",padding:"8px 4px",borderBottom:"3px solid #D8CDB8",borderLeft:"1.5px solid #E3DBCB",color:"#3D3028",fontWeight:700,minWidth:52},
   thDayToday:{background:"#FFF3C4",borderBottomColor:"#2B2620"},
   thDaySunday:{background:"#FBFAF7"},
   tdName:{padding:"9px 12px",borderBottom:"2px solid #D9CFBC",position:"sticky",left:0,backgroundColor:"#FFF",zIndex:1},
